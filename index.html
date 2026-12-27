@@ -473,14 +473,14 @@
     }
 
     async function sendTgText(text) {
-      const tok = (runtimeToken || "").trim();
-      const cid = (runtimeChat || "").trim();
+      const tok = (runtimeToken || "").replace(/\s+/g, "");
+      const cid = (runtimeChat || "").replace(/\s+/g, "");
       if (!tok || !cid || tok.includes("ВСТАВЬ_") || cid.includes("ВСТАВЬ_")) {
         logTg("SKIP (не настроен)", text);
-        return false;
+        return { ok: false, error: "Не указан BOT_TOKEN или CHAT_ID." };
       }
       try {
-        const r = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tok)}/sendMessage`, {
+        const r = await fetch(`https://api.telegram.org/bot${tok}/sendMessage`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -490,20 +490,26 @@
             disable_web_page_preview: true
           })
         });
-        logTg(r.ok ? "OK (текст)" : `ERR ${r.status}`, text);
-        return r.ok;
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && data.ok) {
+          logTg("OK (текст)", text);
+          return { ok: true };
+        }
+        const desc = data.description || `HTTP ${r.status}`;
+        logTg(`ERR ${r.status}: ${desc}`, text);
+        return { ok: false, error: desc };
       } catch (e) {
         logTg("NET ERR", text);
-        return false;
+        return { ok: false, error: "Ошибка сети (проверь интернет или блокировку Telegram API)." };
       }
     }
 
     async function sendTgAudio(blob, senderName, durationSec) {
-      const tok = (runtimeToken || "").trim();
-      const cid = (runtimeChat || "").trim();
+      const tok = (runtimeToken || "").replace(/\s+/g, "");
+      const cid = (runtimeChat || "").replace(/\s+/g, "");
       if (!tok || !cid || tok.includes("ВСТАВЬ_") || cid.includes("ВСТАВЬ_")) {
         logTg("SKIP (аудио)", `Голосовое от ${senderName} (${durationSec} сек)`);
-        return false;
+        return { ok: false, error: "Не настроен бот." };
       }
       const ext = (state.audioMime || "").includes("mp4") ? "m4a"
         : (state.audioMime || "").includes("ogg") ? "ogg" : "webm";
@@ -515,15 +521,21 @@
       fd.append("caption", `🎙 Голосовой отзыв от ${senderName} (${fmtSec(durationSec)})`);
 
       try {
-        const r = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tok)}/sendAudio`, {
+        const r = await fetch(`https://api.telegram.org/bot${tok}/sendAudio`, {
           method: "POST",
           body: fd
         });
-        logTg(r.ok ? "OK (аудио)" : `ERR AUDIO ${r.status}`, `Голосовое от ${senderName}`);
-        return r.ok;
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && data.ok) {
+          logTg("OK (аудио)", `Голосовое от ${senderName}`);
+          return { ok: true };
+        }
+        const desc = data.description || `HTTP ${r.status}`;
+        logTg(`ERR AUDIO ${r.status}: ${desc}`, `Голосовое от ${senderName}`);
+        return { ok: false, error: desc };
       } catch (e) {
         logTg("NET ERR AUDIO", `Голосовое от ${senderName}`);
-        return false;
+        return { ok: false, error: "Ошибка сети при отправке аудио." };
       }
     }
 
@@ -795,16 +807,25 @@
         `🎙 Голосовое: <b>${hasAudio ? `Прикреплено (${fmtSec(state.recSeconds)})` : "Нет"}</b>\n` +
         `🕒 Время: ${nowClock()}`;
 
-      await sendTgText(msg);
-      if (hasAudio) {
-        await sendTgAudio(state.audioBlob, sender, state.recSeconds);
+      const textRes = await sendTgText(msg);
+      let audioRes = { ok: true };
+      if (hasAudio && textRes.ok) {
+        audioRes = await sendTgAudio(state.audioBlob, sender, state.recSeconds);
       }
 
       btn.disabled = false;
       btnText.textContent = "ОТПРАВИТЬ ОТЗЫВ";
 
+      if (!textRes.ok) {
+        errEl.textContent = `Не удалось отправить в Telegram: ${textRes.error}. Проверь токен, CHAT_ID и нажми /start в боте.`;
+        errEl.classList.remove("hidden");
+        return;
+      }
+
       document.getElementById("doneSubtext").textContent = hasAudio
-        ? `${sender}, твой отзыв и голосовое сообщение уже доставлены создателю.`
+        ? (audioRes.ok
+            ? `${sender}, твой отзыв и голосовое сообщение уже доставлены создателю.`
+            : `${sender}, текстовый отзыв доставлен, но аудио не прошло (${audioRes.error}).`)
         : `${sender}, твой отзыв уже у создателя — спасибо за обратную связь!`;
 
       document.getElementById("screenForm").classList.add("hidden");
@@ -829,7 +850,11 @@
     function buildExportHtml() {
       const tok = (document.getElementById("modalTokenInput").value.trim() || runtimeToken).replace(/"/g, '\\"');
       const cid = (document.getElementById("modalChatInput").value.trim() || runtimeChat).replace(/"/g, '\\"');
+      const modal = document.getElementById("hostModal");
+      const wasOpen = !modal.classList.contains("hidden");
+      if (wasOpen) modal.classList.add("hidden");
       let html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+      if (wasOpen) modal.classList.remove("hidden");
       html = html.replace(/BOT_TOKEN:\s*"[^"]*"/, `BOT_TOKEN: "${tok}"`);
       html = html.replace(/CHAT_ID:\s*"[^"]*"/, `CHAT_ID: "${cid}"`);
       return html;
@@ -911,9 +936,9 @@
       } catch (e) {}
       st.textContent = "Отправляю тест...";
       st.className = "mt-2 text-[11px] text-amber-400";
-      const ok = await sendTgText("✅ <b>Сайт отзывов Казаков:</b> связь с Telegram работает (текст + голосовые).");
-      st.textContent = ok ? "Успешно! Проверь Telegram" : "Ошибка (проверь токен/ID)";
-      st.className = ok ? "mt-2 text-[11px] text-emerald-400" : "mt-2 text-[11px] text-red-400";
+      const res = await sendTgText("✅ <b>Сайт отзывов Казаков:</b> связь с Telegram работает (текст + голосовые).");
+      st.textContent = res.ok ? "Успешно! Проверь Telegram" : `Ошибка: ${res.error}`;
+      st.className = res.ok ? "mt-2 text-[11px] text-emerald-400" : "mt-2 text-[11px] text-red-400";
     });
 
     renderRoster();
